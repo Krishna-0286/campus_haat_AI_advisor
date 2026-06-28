@@ -1,0 +1,11 @@
+dish_id,dish_name,category,tags,price
+D01,Chicken Biryani,Main,spicy rice non-veg heavy dinner,180
+D02,Paneer Butter Masala,Main,rich creamy veg gravy dinner north-indian,150
+D03,Masala Dosa,Main,crispy veg breakfast south-indian light,80
+D04,Idli Sambar,Breakfast,steamed veg breakfast south-indian healthy,60
+D05,Cold Coffee,Beverage,sweet cold drink beverage refreshing,90
+D06,Mango Lassi,Beverage,sweet cold drink beverage yogurt fruit,70
+D07,French Fries,Snack,salty crispy fried potato snack,100
+D08,Veg Burger,Snack,bread veg snack fast-food,120
+D09,Chocolate Brownie,Dessert,sweet baked chocolate dessert warm,110
+D10,Gulab Jamun,Dessert,sweet deep-fried dessert traditional,50
