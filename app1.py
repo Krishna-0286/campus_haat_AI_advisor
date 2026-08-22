@@ -11,31 +11,53 @@ import pickle
 # --- PAGE CONFIGURATION ---
 st.set_page_config(page_title="Campus Haat AI", page_icon="🍔", layout="wide")
 
-# --- LOAD DATA & MODELS ---
+# --- LOAD DATA & MODELS --- 
+ 
+from pathlib import Path
+
+# Anchor paths to this script's location, so it works no matter
+# what folder you launch `streamlit run` from
+BASE_DIR = Path(__file__).parent
+DATA_DIR = BASE_DIR 
+MODEL_DIR = BASE_DIR 
+
+
 @st.cache_data
 def load_data():
-    df_orders = pd.read_csv('campus_orders.csv')
-    df_customers = pd.read_csv('campus_customers1.csv')
-    return df_orders, df_customers
+    # --- Your existing ML-facing data ---
+    df_orders = pd.read_csv(DATA_DIR / "campus_orders.csv")
+    df_customers = pd.read_csv(DATA_DIR / "campus_customers1.csv")
+
+    # --- Cleaned order & delivery data (from the EDA/insight work) ---
+    orders = pd.read_csv(DATA_DIR / "orders_cleaned_for_powerbi.csv", low_memory=False)
+    deliv = pd.read_csv(DATA_DIR / "delivery_cleaned_for_powerbi.csv", low_memory=False)
+    seller_summary = pd.read_csv(DATA_DIR / "seller_summary_for_powerbi.csv")
+
+    orders["orderCreateDate"] = pd.to_datetime(orders["orderCreateDate"], errors="coerce")
+    for c in ["deliveryCreateDate", "confirmDateTime", "pickUpDateTime",
+              "dispatchDateTime", "deliveryDateTime", "cancelDateTime"]:
+        deliv[c] = pd.to_datetime(deliv[c], errors="coerce")
+
+    return df_orders, df_customers, orders, deliv, seller_summary
+
 
 @st.cache_resource
 def load_models():
-
-    with open('demand_model.pkl', 'rb') as f:
+    with open(MODEL_DIR / "campus_haat_demand_model.pkl", "rb") as f:
         demand_model = pickle.load(f)
-    with open('churn_model.pkl', 'rb') as f:
+    with open(MODEL_DIR / "churn_model.pkl", "rb") as f:
         churn_model = pickle.load(f)
-    # NEW: Load Recommender
-    with open('recommender_model.pkl', 'rb') as f:
+    with open(MODEL_DIR / "recommender_model.pkl", "rb") as f:
         recommender = pickle.load(f)
-    with open('pricing_model.pkl', 'rb') as f:
+    with open(MODEL_DIR / "pricing_model.pkl", "rb") as f:
         pricing_model = pickle.load(f)
-    with open('subscription_model.pkl', 'rb') as f:
+    with open(MODEL_DIR / "subscription_model.pkl", "rb") as f:
         sub_data = pickle.load(f)
     return demand_model, churn_model, recommender, pricing_model, sub_data
 
-# Update the unpacking line below the function:
-df_orders, df_customers = load_data()
+
+# --- Load everything once, near the top of app.py ---
+df_orders, df_customers, orders, deliv, seller_summary = load_data()
 demand_model, churn_model, recommender, pricing_model, sub_data = load_models()
  
      
@@ -56,21 +78,57 @@ page = st.sidebar.radio("Navigation", [
 ])
 # --- PAGE 1: EXECUTIVE SUMMARY ---
 if page == "1. Executive Summary":
-    st.title("Campus Haat Profitability Dashboard")
-    st.write("Welcome to the AI-powered decision support system.")
-    
-    col1, col2, col3 = st.columns(3)
-    col1.metric("Total Historical Orders", f"{len(df_orders):,}")
-    col2.metric("Total Active Students", f"{len(df_customers):,}")
-    
-    # Calculate current churn rate from mock data
-    churn_rate = (df_customers['churn_status'].sum() / len(df_customers)) * 100
-    col3.metric("Current Churn Rate", f"{churn_rate:.1f}%", delta="-2.1%", delta_color="inverse")
-    
-    st.divider()
-    st.subheader("Recent Order Transactions")
-    st.dataframe(df_orders.tail(10), use_container_width=True)
+    st.title("Campus Heart Profitability Dashboard")
+    st.write("Welcome to the AI-powered decision support system — all metrics below are computed live from the cleaned order & delivery data.")
 
+    # ---- Core KPIs from the real analysis ----
+    total_orders = len(orders)
+    total_deliveries = len(deliv)
+    delivered_pct = (deliv["derivedStatus"] == "Delivered").mean() * 100
+    abandoned_pct = (deliv["derivedStatus"] == "Created only / Unconfirmed").mean() * 100
+    median_delivery_min = deliv.loc[deliv["isValidDuration"], "durationMin"].median()
+    unique_buyers = orders["buyerId"].nunique()
+
+    buyer_counts = orders.groupby("buyerId").size().sort_values(ascending=False)
+    one_time_buyer_pct = (buyer_counts == 1).mean() * 100  # never reordered = churn proxy
+
+    top1pct_n = max(1, int(unique_buyers * 0.01))
+    top1pct_order_share = buyer_counts.head(top1pct_n).sum() / buyer_counts.sum() * 100
+
+    col1, col2, col3, col4, col5 = st.columns(5)
+    col1.metric("Total Orders", f"{total_orders:,}")
+    col2.metric("Unique Buyers", f"{unique_buyers:,}")
+    col3.metric("Delivered Rate", f"{delivered_pct:.1f}%")
+    col4.metric("Abandoned Before Confirm", f"{abandoned_pct:.1f}%", delta_color="inverse")
+    col5.metric("One-Time Buyers (never returned)", f"{one_time_buyer_pct:.1f}%", delta_color="inverse")
+
+    st.divider()
+
+    # ---- Secondary KPIs ----
+    col6, col7, col8 = st.columns(3)
+    col6.metric("Median Delivery Time", f"{median_delivery_min:.0f} min")
+    col7.metric("Top 1% Buyer Order Share", f"{top1pct_order_share:.1f}%")
+
+    top_sellers_tbl = seller_summary.sort_values("totalOrders", ascending=False).head(10)
+    reliability_spread = top_sellers_tbl["deliveredPct"].max() - top_sellers_tbl["deliveredPct"].min()
+    col8.metric("Top-10 Seller Reliability Spread", f"{reliability_spread:.1f} pts",
+                help="Difference between the highest and lowest delivered % among the top 10 sellers by volume")
+
+    st.divider()
+
+    # ---- Headline findings, grounded in the actual analysis ----
+    st.subheader("Top Findings")
+    st.markdown(f"""
+    1. **{abandoned_pct:.1f}% of orders never get confirmed** — the single largest leak in the order funnel, and 95%+ of these show no follow-up activity at all.
+    2. **The confirm-to-pickup stage is the biggest time sink** in the delivery pipeline — far larger than any other stage.
+    3. **{one_time_buyer_pct:.1f}% of buyers ordered exactly once and never returned** — but delivery speed is *not* the cause; one-time buyers' delivery times were statistically similar to buyers who became repeat customers.
+    4. **The top 1% of buyers drive {top1pct_order_share:.1f}% of all orders** — revenue is concentrated, making retention of top-tier buyers a high-leverage priority.
+    5. **Seller reliability varies by {reliability_spread:.1f} percentage points** among the top 10 sellers by volume — a concrete, actionable list for operational review.
+    """)
+
+    st.divider()
+    st.subheader("Recent Orders")
+    st.dataframe(orders.sort_values("orderCreateDate", ascending=False).head(10), use_container_width=True)
 # --- PAGE 2: DEMAND FORECAST ---
 elif page == "2. Demand Forecast":
     st.title("📈 7-Day Kitchen Demand Forecast")
@@ -388,32 +446,131 @@ elif page == "7. Subscription Analytics":
 # --- PAGE 8: AI CHAT ADVISOR ---
 elif page == "8. AI Chat Advisor":
     st.title("🤖 AI Business Advisor")
-    st.write("Chat directly with Llama 3. The AI has been injected with Campus Haat's live operational metrics and strategy.")
-    
+    st.write("Chat directly with Llama 3. The AI has been injected with Campus Heart's live operational metrics from the cleaned order & delivery data.")
+
     api_key = st.text_input("Enter your Groq API Key:", type="password")
 
     if api_key:
         # Initialize the official Groq client
         client = Groq(api_key=api_key)
-        st.success("⚡ AI Connected! Ready for executive questions.")
+
+        # ---- Fetch models your key actually has access to (fixes the 404 model_not_found error) ----
+        try:
+            available_models = [m.id for m in client.models.list().data]
+        except Exception as e:
+            st.error(f"Could not connect to Groq with this API key: {e}")
+            st.stop()
+
+        # Prefer a Llama chat model as the default if one exists, otherwise just take the first model
+        preferred_defaults = [
+            "llama-3.3-70b-versatile", "llama-3.1-70b-versatile",
+            "llama-3.3-70b-specdec", "llama-3.1-8b-instant", "llama3-70b-8192"
+        ]
+        default_model = next((m for m in preferred_defaults if m in available_models), available_models[0])
+
+        selected_model = st.selectbox(
+            "AI model",
+            options=available_models,
+            index=available_models.index(default_model),
+            help="Pulled live from your Groq account, so this never goes stale."
+        )
+
+        st.success(f"⚡ AI Connected! Using `{selected_model}`. Ready for executive questions.")
         st.divider()
-        
-        # Calculate live metrics to feed to the AI
-        churn_rate = (df_customers['churn_status'].sum() / len(df_customers)) * 100
-        
+
+        # ---- Calculate live metrics from the actual cleaned data ----
+        total_orders = len(orders)
+        total_deliveries = len(deliv)
+        delivered_pct = (deliv["derivedStatus"] == "Delivered").mean() * 100
+        abandoned_pct = (deliv["derivedStatus"] == "Created only / Unconfirmed").mean() * 100
+        cancelled_pct = (deliv["derivedStatus"] == "Cancelled").mean() * 100
+        median_delivery_min = deliv.loc[deliv["isValidDuration"], "durationMin"].median()
+
+        unique_buyers = orders["buyerId"].nunique()
+        buyer_counts = orders.groupby("buyerId").size().sort_values(ascending=False)
+        one_time_buyer_pct = (buyer_counts == 1).mean() * 100  # proxy for churn: never reordered
+
+        top1pct_n = max(1, int(unique_buyers * 0.01))
+        top1pct_order_share = buyer_counts.head(top1pct_n).sum() / buyer_counts.sum() * 100
+        top10pct_n = max(1, int(unique_buyers * 0.10))
+        top10pct_order_share = buyer_counts.head(top10pct_n).sum() / buyer_counts.sum() * 100
+
+        # Pipeline bottleneck stage (confirm -> pickup is expected to dominate)
+        stage_pairs = [
+            ("Create→Confirm", "deliveryCreateDate", "confirmDateTime"),
+            ("Confirm→Pickup", "confirmDateTime", "pickUpDateTime"),
+            ("Pickup→Dispatch", "pickUpDateTime", "dispatchDateTime"),
+            ("Dispatch→Delivered", "dispatchDateTime", "deliveryDateTime"),
+        ]
+        stage_medians = {}
+        for label, a, b in stage_pairs:
+            both = deliv.dropna(subset=[a, b]).copy()
+            gap = (both[b] - both[a]).dt.total_seconds() / 60
+            gap = gap[(gap >= 0) & (gap <= 1440)]
+            stage_medians[label] = round(gap.median(), 1)
+        bottleneck_stage = max(stage_medians, key=stage_medians.get)
+        bottleneck_min = stage_medians[bottleneck_stage]
+
+        # Seller reliability spread (top 10 sellers by volume)
+        top_sellers_tbl = seller_summary.sort_values("totalOrders", ascending=False).head(10)
+        seller_reliability_min = top_sellers_tbl["deliveredPct"].min()
+        seller_reliability_max = top_sellers_tbl["deliveredPct"].max()
+
+        # Monthly volume trend (peak vs latest)
+        orders["month"] = orders["orderCreateDate"].dt.to_period("M").astype(str)
+        monthly_volume = orders.groupby("month").size()
+        monthly_volume = monthly_volume[monthly_volume.index >= "2019-01"]
+        peak_month = monthly_volume.idxmax()
+        peak_volume = int(monthly_volume.max())
+        latest_month = monthly_volume.index[-1]
+        latest_volume = int(monthly_volume.iloc[-1])
+
+        tip_rate_pct = (orders["tip"] > 0).mean() * 100
+
         # Initialize chat history and the AI's "System Prompt" Brain
         if "messages" not in st.session_state:
             system_prompt = f"""
-            You are the Senior AI Business Advisor for Campus Haat, a food delivery startup.
-            Here is the LIVE data from our database today:
-            - Total Historical Orders: {len(df_orders):,}
-            - Total Registered Students: {len(df_customers):,}
-            - Current Monthly Recurring Revenue (MRR): ₹{sub_data['mrr']:,.0f}
-            - Active Prime Subscribers: {sub_data['current_subscribers']}
-            - Current Churn Rate: {churn_rate:.1f}%
-            
-            Answer the manager's questions professionally, briefly, and strictly based on this data. 
-            Act as a strategic partner. If they ask about strategy, reference things like Dynamic Pricing, Demand Forecasting, and Recommendation engines.
+            You are the Senior AI Business Advisor for Campus Heart, a campus food delivery platform.
+            Here is the LIVE data from our cleaned order and delivery database:
+
+            ORDER & DELIVERY VOLUME
+            - Total Orders: {total_orders:,}
+            - Total Delivery Records: {total_deliveries:,}
+            - Delivered Rate: {delivered_pct:.1f}%
+            - Abandoned Before Confirmation Rate: {abandoned_pct:.1f}%
+            - Cancelled Rate: {cancelled_pct:.1f}%
+            - Median Delivery Time: {median_delivery_min:.1f} minutes
+
+            OPERATIONAL BOTTLENECK
+            - Slowest pipeline stage: {bottleneck_stage} ({bottleneck_min} minutes median) — this is the single
+              biggest lever for reducing total delivery time.
+
+            CUSTOMER BASE
+            - Unique Buyers: {unique_buyers:,}
+            - One-Time Buyers (ordered once, never returned): {one_time_buyer_pct:.1f}% of all buyers
+            - Top 1% of buyers generate {top1pct_order_share:.1f}% of all orders
+            - Top 10% of buyers generate {top10pct_order_share:.1f}% of all orders
+            - Tipping usage rate: {tip_rate_pct:.3f}% of orders
+
+            SELLER PERFORMANCE
+            - Delivered-rate range among top 10 sellers by volume: {seller_reliability_min:.1f}% to {seller_reliability_max:.1f}%
+              (high volume does not guarantee high reliability)
+
+            GROWTH TREND
+            - Peak monthly order volume: {peak_volume:,} orders (in {peak_month})
+            - Latest monthly order volume: {latest_volume:,} orders (in {latest_month})
+
+            KEY VALIDATED FINDING: delivery speed does NOT explain why one-time buyers fail to return —
+            their delivery times are statistically similar to buyers who became repeat customers. Do not
+            recommend "improve delivery speed" as a fix for one-time-buyer churn; instead point toward pricing,
+            product/menu fit, or engagement/retargeting when asked about that specific problem.
+
+            Answer the manager's questions professionally, briefly, and strictly based on this data.
+            Act as a strategic partner. When asked about strategy, ground your recommendations in the metrics
+            above — e.g. reducing the Confirm→Pickup bottleneck, retention programs for top-decile buyers,
+            operational review of low-reliability high-volume sellers, or investigating the funnel drop-off
+            behind the {abandoned_pct:.1f}% abandonment rate. Do not invent numbers that aren't listed above —
+            if asked about something not covered by this data, say so clearly instead of guessing.
             """
             st.session_state.messages = [{"role": "system", "content": system_prompt}]
 
@@ -424,19 +581,16 @@ elif page == "8. AI Chat Advisor":
                     st.markdown(message["content"])
 
         # Chat Input Box
-        if prompt := st.chat_input("E.g., 'What is our current MRR?' or 'How can we reduce our churn rate?'"):
-            # Add user message to UI
+        if prompt := st.chat_input("E.g., 'What is our abandonment rate?' or 'How can we reduce one-time-buyer churn?'"):
             st.chat_message("user").markdown(prompt)
             st.session_state.messages.append({"role": "user", "content": prompt})
 
-            # AI Thinking and Replying
             with st.chat_message("assistant"):
                 with st.spinner("Analyzing business data..."):
                     try:
-                        # Direct, lightning-fast call to Llama 3
                         chat_completion = client.chat.completions.create(
                             messages=st.session_state.messages,
-                            model="llama-3.3-70b-versatile",
+                            model=selected_model,
                             temperature=0.5
                         )
                         response = chat_completion.choices[0].message.content
